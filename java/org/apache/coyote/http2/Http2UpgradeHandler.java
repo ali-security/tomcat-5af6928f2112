@@ -1221,6 +1221,37 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
     }
 
 
+    /*
+     * Removes the stream, along with any outstanding request for an allocation from the connection window, from the
+     * backlog. This is used when the stream will not use the connection window it has requested (e.g. a sendfile
+     * response for a stream that has been reset). If the stream were left in the backlog, window the client grants
+     * later would be allocated to the dead stream and would not be available to other streams.
+     *
+     * Returns any allocation that has been granted to the stream but not yet used so that the caller can return it to
+     * the connection window.
+     */
+    int removeFromBackLog(Stream stream) {
+        stream.windowAllocationLock.lock();
+        try {
+            windowAllocationLock.lock();
+            try {
+                if (backLogStreams.remove(stream)) {
+                    // Remove the unallocated request from the backlog
+                    backLogSize -= stream.getConnectionAllocationRequested();
+                }
+                stream.setConnectionAllocationRequested(0);
+                int made = stream.getConnectionAllocationMade();
+                stream.setConnectionAllocationMade(0);
+                return made;
+            } finally {
+                windowAllocationLock.unlock();
+            }
+        } finally {
+            stream.windowAllocationLock.unlock();
+        }
+    }
+
+
     Stream getStream(int streamId) {
         Integer key = Integer.valueOf(streamId);
         AbstractStream result = streams.get(key);
@@ -1275,7 +1306,7 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
     }
 
 
-    private void close() {
+    void close() {
         ConnectionState previous = connectionState.getAndSet(ConnectionState.CLOSED);
         if (previous == ConnectionState.CLOSED) {
             // Already closed
